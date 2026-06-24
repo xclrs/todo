@@ -1,16 +1,54 @@
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, EmailStr, ConfigDict
 from datetime import datetime
+from enum import Enum
 
-class TaskResponse(BaseModel):
-    id: int
+
+class TaskStatus(str, Enum):
+    todo = "todo"
+    in_progress = "in_progress"
+    done = "done"
+
+class TaskCreate(BaseModel):
+    model_config = ConfigDict(use_enum_values=True)
     subject: str = Field(default=None)
     content: str 
-    is_complete: bool = Field(default=False)
-    deadline: datetime 
+    status: TaskStatus = TaskStatus.todo
+    deadline: datetime
+
+
+class TaskResponse(TaskCreate):
+    id: int
+    user_id: int
+    author: UserPublic
 
 
 class TaskUpdate(BaseModel):
     subject: str | None = None
     content: str | None = None 
-    is_complete: bool | None = None 
+    status: TaskStatus | None = None 
     deadline: datetime | None = None
+
+
+class UserBase(BaseModel):
+    username: str = Field(min_length=1, max_length=50)
+    email: EmailStr = Field(max_length=120)
+
+class UserCreate(UserBase):
+    password: str = Field(min_length=8)
+
+class UserPublic(UserBase):
+    id: int
+    username: str
+
+class UserPrivate(UserPublic):
+    email: EmailStr
+
+class UserUpdate(BaseModel):
+    username: str | None = None
+    email: EmailStr | None = None
+
+
+class Token(BaseModel):
+    token_type: str
+    access_token: str
+    

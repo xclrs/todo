@@ -1,14 +1,20 @@
 from typing import Annotated
 
-from datetime import datetime, UTC
+from datetime import datetime, UTC, timedelta
 
 from fastapi import FastAPI, status, Depends, HTTPException
-from schemas import TaskResponse, TaskUpdate
+from fastapi.security import OAuth2PasswordRequestForm
+from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate
 
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session
 from database import Base, engine, get_db
 import models
+
+
+from auth import get_password_hash, verify_password, create_access_token, CurrentUser
+
+from config import settings
 
 Base.metadata.create_all(engine)
 
@@ -20,13 +26,14 @@ def health():
     return {"status": "ok"}
 
 
-@app.post("/create", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
-def create_task(task: TaskResponse, db: Annotated[Session, Depends(get_db)]):
+@app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
+def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
    new_task = models.Task(
        subject=task.subject,
        content=task.content,
-       is_complete=task.is_complete,
+       status=task.status,
        deadline=task.deadline,
+       user_id=current_user.id
    ) 
 
    db.add(new_task)
@@ -36,14 +43,31 @@ def create_task(task: TaskResponse, db: Annotated[Session, Depends(get_db)]):
    return new_task
 
 
+
 @app.get("/tasks", response_model=list[TaskResponse])
+def get_user_tasks(current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+    result = db.execute(select(models.Task).where(models.Task.user_id == current_user.id))
+    tasks = result.scalars().all()
+
+    if not tasks:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="There is no task"
+        )
+    
+    return tasks
+
+
+
+#TODO admin role should get all the task not a normal user
+@app.get("/admin/tasks", response_model=list[TaskResponse])
 def get_tasks(db: Annotated[Session, Depends(get_db)]):
     result = db.execute(select(models.Task))
     tasks = result.scalars().all()
 
     return tasks
 
-
+# i think we dont need this anymore
 @app.get("/tasks/{task_id}", response_model=TaskResponse)
 def get_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
     result = db.execute(select(models.Task).where(models.Task.id == task_id))
@@ -59,7 +83,7 @@ def get_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
 
 
 @app.patch("/tasks/{task_id}", response_model=TaskResponse)
-def update_task(update_data: TaskUpdate, task_id: int, db: Annotated[Session, Depends(get_db)]):
+def update_task(update_data: TaskUpdate, task_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
     result = db.execute(select(models.Task).where(models.Task.id == task_id))
     task_update = result.scalars().first()
 
@@ -68,6 +92,12 @@ def update_task(update_data: TaskUpdate, task_id: int, db: Annotated[Session, De
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Task not found"
         )
+    
+    if current_user.id != task_update.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update this task"
+        )
 
     if update_data.subject is not None:
         task_update.subject = update_data.subject
@@ -75,8 +105,8 @@ def update_task(update_data: TaskUpdate, task_id: int, db: Annotated[Session, De
         task_update.content = update_data.content
     if update_data.deadline is not None:
         task_update.deadline = update_data.deadline
-    if update_data.is_complete is not None:
-        task_update.is_complete = update_data.is_complete
+    if update_data.status is not None:
+        task_update.status = update_data.status
     
     task_update.updated_at = datetime.now(UTC)
     
@@ -88,7 +118,7 @@ def update_task(update_data: TaskUpdate, task_id: int, db: Annotated[Session, De
 
 
 @app.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
-def delete_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
+def delete_task(task_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
     result = db.execute(select(models.Task).where(models.Task.id == task_id))
     task = result.scalars().first()
 
@@ -98,5 +128,144 @@ def delete_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
             detail="Task not found"
         )
     
+    if current_user.id != task.user_id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update this task"
+        )
+
     db.delete(task)
     db.commit()
+
+
+# Users
+
+@app.post("/users", response_model=UserPrivate, status_code=status.HTTP_201_CREATED)
+def create_user(user: UserCreate, db: Annotated[Session, Depends(get_db)]):
+    result = db.execute(select(models.User).where(func.lower(models.User.username) == user.username.lower()))
+    existing_user = result.scalars().first()
+
+    if existing_user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Username is already exists"
+        )
+
+    result = db.execute(select(models.User).where(func.lower(models.User.email) == user.email))
+    existing_email = result.scalars().first()
+
+    if existing_email:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Email is already exists"
+        )
+
+    new_user = models.User(
+        username=user.username,
+        email=user.email.lower(),
+        password_hash=get_password_hash(user.password),
+    )
+
+    db.add(new_user)
+    db.commit()
+    db.refresh(new_user)
+
+    return new_user
+
+
+
+@app.post("/users/token", response_model=Token)
+def login_for_access_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: Annotated[Session, Depends(get_db)]):
+    result = db.execute(select(models.User).where(func.lower(models.User.email) == form_data.username.lower()))
+    user = result.scalars().first()
+
+    if not user or not verify_password(form_data.password, user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Incorrect email or password",
+            headers={"WWW-Authenticate": "Bearer"}
+        )
+
+    # Create access token with user id as subject
+    access_token_expires = timedelta(minutes=settings.access_token_expire_minutes)
+    access_token = create_access_token({'sub': str(user.id)}, expires_delta=access_token_expires)
+
+    return Token(access_token=access_token, token_type="bearer")
+
+
+@app.get("/users/me", response_model=UserPrivate)
+def get_current_user(current_user: CurrentUser):
+    return current_user
+
+
+@app.patch("/users/{user_id}", response_model=UserPrivate)
+def update_user(user_id:int, user_update: UserUpdate, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+    if user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to update this user"
+        )
+
+    result = db.execute(select(models.User).where(models.User.id == user_id))
+    user = result.scalars().first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+
+    if(user_update.username is not None 
+       and user.username.lower() != user_update.username.lower()):
+       result = db.execute(select(models.User).where(func.lower(models.User.username) == user_update.username.lower()))
+       existing_user = result.scalars().first()
+
+       if existing_user:
+           raise HTTPException(
+               status_code=status.HTTP_400_BAD_REQUEST,
+               detail="Username is already exists"
+           )
+        
+    if(user_update.email is not None
+       and user_update.email.lower() != user.email.lower()):
+       result = db.execute(select(models.User).where(func.lower(models.User.email) == user_update.email.lower()))
+       existing_email = result.scalars().first()
+
+       if existing_email:
+           raise HTTPException(
+               status_code=status.HTTP_400_BAD_REQUEST,
+               detail="Email already registered"
+           )
+
+    if user_update.username is not None:
+        user.username = user_update.username
+    if user_update.email is not None:
+        user.email = user_update.email.lower() 
+    
+    db.commit()
+    db.refresh(user)
+    return user
+
+
+@app.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+def delete_user(user_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+    if user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to delete this user"
+        )
+
+    result = db.execute(select(models.User).where(models.User.id == user_id))
+    user = result.scalars().first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="User not found"
+        )
+
+    db.delete(user)
+    db.commit()
+
+
+
