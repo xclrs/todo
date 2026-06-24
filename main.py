@@ -2,11 +2,11 @@ from typing import Annotated
 
 from datetime import datetime, UTC, timedelta
 
-from fastapi import FastAPI, status, Depends, HTTPException
+from fastapi import FastAPI, status, Depends, HTTPException, Query
 from fastapi.security import OAuth2PasswordRequestForm
-from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate
+from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate, TaskStatus, TaskSort
 
-from sqlalchemy import select, func
+from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
 from database import Base, engine, get_db
 import models
@@ -45,15 +45,38 @@ def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated[Sessi
 
 
 @app.get("/tasks", response_model=list[TaskResponse])
-def get_user_tasks(current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
-    result = db.execute(select(models.Task).where(models.Task.user_id == current_user.id))
+def get_user_tasks(
+    current_user: CurrentUser, 
+    db: Annotated[Session, Depends(get_db)], 
+    task_status: TaskStatus | None = None,
+    skip: Annotated[int, Query(ge=0)] = 0,
+    limit: Annotated[int, Query(ge=0, le=100)] = settings.task_per_page,
+    sort_by: TaskSort | None = None,
+    search: str | None = None,
+    ):
+
+    query = select(models.Task).where(models.Task.user_id == current_user.id)
+
+
+    if task_status:
+        query = query.where(models.Task.status == task_status)
+
+    if search:
+        search_term = f"%{search}%"
+        query = query.filter(or_(models.Task.subject.ilike(search_term), models.Task.content.ilike(search_term)))
+
+    if sort_by:
+        if sort_by == TaskSort.created_at:
+            query = query.order_by(models.Task.created_at.desc())
+        elif sort_by == TaskSort.deadline:
+            query = query.order_by(models.Task.deadline.desc())
+
+
+    query = query.offset(skip).limit(limit)
+    
+    result = db.execute(query) 
     tasks = result.scalars().all()
 
-    if not tasks:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="There is no task"
-        )
     
     return tasks
 
@@ -108,7 +131,7 @@ def update_task(update_data: TaskUpdate, task_id: int, current_user: CurrentUser
     if update_data.status is not None:
         task_update.status = update_data.status
     
-    task_update.updated_at = datetime.now(UTC)
+    #task_update.updated_at = datetime.now(UTC)
     
 
     db.commit()

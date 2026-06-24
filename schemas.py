@@ -1,5 +1,4 @@
-from pydantic import BaseModel, Field, EmailStr, ConfigDict
-from datetime import datetime
+from pydantic import BaseModel, Field, EmailStr, ConfigDict, FutureDatetime
 from enum import Enum
 
 
@@ -8,13 +7,18 @@ class TaskStatus(str, Enum):
     in_progress = "in_progress"
     done = "done"
 
+
+class TaskSort(str, Enum):
+    created_at = "created_at"
+    deadline = "deadline"
+
+
 class TaskCreate(BaseModel):
     model_config = ConfigDict(use_enum_values=True)
     subject: str = Field(default=None)
     content: str 
     status: TaskStatus = TaskStatus.todo
-    deadline: datetime
-
+    deadline: FutureDatetime 
 
 class TaskResponse(TaskCreate):
     id: int
@@ -26,7 +30,7 @@ class TaskUpdate(BaseModel):
     subject: str | None = None
     content: str | None = None 
     status: TaskStatus | None = None 
-    deadline: datetime | None = None
+    deadline: FutureDatetime | None = None
 
 
 class UserBase(BaseModel):

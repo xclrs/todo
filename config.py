@@ -16,5 +16,7 @@ class Settings(BaseSettings):
 
     dummy_hash: str
 
+    task_per_page: int
+
 
 settings = Settings()

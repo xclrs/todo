@@ -1,5 +1,5 @@
 from sqlalchemy.orm import mapped_column, Mapped, relationship
-from sqlalchemy import String, Integer, DateTime, Text, Boolean, ForeignKey, Enum
+from sqlalchemy import String, Integer, DateTime, Text, ForeignKey, Enum
 from datetime import datetime, UTC
 from database import Base
 from schemas import TaskStatus
@@ -13,7 +13,7 @@ class Task(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     status: Mapped[TaskStatus] = mapped_column(Enum(TaskStatus, values_callable=lambda x: [str(item.value) for item in x]), default=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
-    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda:datetime.now(UTC))
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda:datetime.now(UTC), onupdate=lambda: datetime.now(UTC))
     deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
 
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
