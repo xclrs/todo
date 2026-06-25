@@ -8,7 +8,7 @@ from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdat
 
 from sqlalchemy import select, func, or_
 from sqlalchemy.orm import Session
-from database import Base, engine, get_db
+from database import get_db
 import models
 
 
@@ -16,7 +16,6 @@ from auth import get_password_hash, verify_password, create_access_token, Curren
 
 from config import settings
 
-Base.metadata.create_all(engine)
 
 app = FastAPI()
 
