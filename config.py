@@ -9,6 +9,8 @@ class Settings(BaseSettings):
     )
 
     database_url: str
+    postgresql_test_database_url: str
+    postgresql_admin_database_url: str
     
     secret_key: SecretStr
     algorithm: str
