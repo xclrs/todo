@@ -1,10 +1,18 @@
 from sqlalchemy.orm import mapped_column, Mapped, relationship
-from sqlalchemy import String, Integer, DateTime, Text, ForeignKey, Enum
-from datetime import datetime, UTC, timedelta
+from sqlalchemy import String, Integer, DateTime, Text, ForeignKey, Enum, Column, Table
+from datetime import datetime, UTC
 from database import Base
 from schemas import TaskStatus
 
-from config import settings
+
+task_watchers = Table(
+    "task_watchers",
+    Base.metadata,
+    Column("user_id", ForeignKey("users.id"), primary_key=True),
+    Column("task_id", ForeignKey("tasks.id"), primary_key=True)
+)
+
+
 
 class Task(Base):
     __tablename__ = "tasks"
@@ -21,6 +29,8 @@ class Task(Base):
 
     author: Mapped[User] = relationship(back_populates="tasks")
 
+    watchers: Mapped[list[User]] = relationship(back_populates="watched_tasks", secondary=task_watchers)
+
 
 class User(Base):
     __tablename__ = "users"
@@ -33,6 +43,8 @@ class User(Base):
     tasks: Mapped[list[Task]] = relationship(back_populates="author", cascade="all, delete-orphan")
     
     reset_tokens: Mapped[list[PasswordResetToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
+
+    watched_tasks: Mapped[list[Task]] = relationship(back_populates="watchers", secondary=task_watchers)
     
 
 class PasswordResetToken(Base):

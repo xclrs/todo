@@ -52,6 +52,14 @@ class UserUpdate(BaseModel):
     email: EmailStr | None = None
 
 
+class AddWatcherRequest(BaseModel):
+    user_id: int
+
+
+class WatcherResponse(BaseModel):
+    watcher: list[UserPublic]
+
+
 class Token(BaseModel):
     token_type: str
     access_token: str

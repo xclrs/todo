@@ -4,10 +4,11 @@ from datetime import datetime, UTC, timedelta
 
 from fastapi import FastAPI, status, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.security import OAuth2PasswordRequestForm
-from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate, TaskStatus, TaskSort, ResetPasswordRequest, ChangePasswordRequest, ForgotPasswordRequest
+from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, UserPublic, Token, TaskCreate, TaskStatus, TaskSort, ResetPasswordRequest, ChangePasswordRequest, ForgotPasswordRequest, AddWatcherRequest, WatcherResponse
 
 from sqlalchemy import select, func, or_
 from sqlalchemy import delete as sql_delete
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, selectinload
 from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
@@ -43,6 +44,59 @@ async def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated
    await db.refresh(new_task, attribute_names=["author"])
 
    return new_task
+
+
+
+@app.post("/tasks/{task_id}/watchers", response_model=UserPublic, status_code=status.HTTP_201_CREATED)
+async def add_watcher_to_task(task_id: int, request_data: AddWatcherRequest, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+
+    # check authorization ! 
+    result = await db.execute(select(models.Task).options(selectinload(models.Task.watchers)).where(models.Task.id == task_id))
+    task = result.scalars().first()
+
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="There is no user with this id"
+        )
+
+
+    if task.user_id != current_user.id: 
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Not authorized to add watcher to this task"
+        )
+
+
+    result = await db.execute(select(models.User).where(models.User.id == request_data.user_id))
+    watcher = result.scalars().first()
+
+    if not watcher:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="There is no user with this id"
+        )
+    
+    if current_user.id == watcher.id:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="You cant add yourself as watcher ;)"
+        )
+
+
+
+    try:
+        task.watchers.append(watcher)
+        await db.commit()
+        await db.refresh(task)
+    except IntegrityError:
+        await db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="this user is already in the watcher of this task"
+        )
+    
+    return watcher 
 
 
 
