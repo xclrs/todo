@@ -55,7 +55,7 @@ def verify_access_token(token: str) -> str | None:
 
 
 
-def get_current_user(token: Annotated[str, Depends(oauth2_schema)], db: Annotated[Session, Depends(get_db)]) -> models.User:
+async def get_current_user(token: Annotated[str, Depends(oauth2_schema)], db: Annotated[Session, Depends(get_db)]) -> models.User:
     user_id = verify_access_token(token)
     if user_id is None:
         raise HTTPException(
@@ -73,7 +73,7 @@ def get_current_user(token: Annotated[str, Depends(oauth2_schema)], db: Annotate
             headers={"WWW-Authenticate": "Bearer"}
         )
     
-    result = db.execute(select(models.User).where(models.User.id == user_id_int))
+    result = await db.execute(select(models.User).where(models.User.id == user_id_int))
     user = result.scalars().first()
 
     if not user:
