@@ -1,9 +1,10 @@
 from sqlalchemy.orm import mapped_column, Mapped, relationship
 from sqlalchemy import String, Integer, DateTime, Text, ForeignKey, Enum
-from datetime import datetime, UTC
+from datetime import datetime, UTC, timedelta
 from database import Base
 from schemas import TaskStatus
 
+from config import settings
 
 class Task(Base):
     __tablename__ = "tasks"
@@ -31,3 +32,15 @@ class User(Base):
 
     tasks: Mapped[list[Task]] = relationship(back_populates="author", cascade="all, delete-orphan")
     
+    reset_tokens: Mapped[list[PasswordResetToken]] = relationship(back_populates="user", cascade="all, delete-orphan")
+    
+
+class PasswordResetToken(Base):
+    __tablename__ = "password_reset_tokens"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, index=True)
+    user_id: Mapped[int] = mapped_column(ForeignKey("users.id"), nullable=False, index=True)
+    token_hash: Mapped[str] = mapped_column(String(64), nullable=False, unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda:datetime.now(UTC))
+    expire_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
+
+    user: Mapped[User] = relationship(back_populates="reset_tokens")

@@ -2,17 +2,20 @@ from typing import Annotated
 
 from datetime import datetime, UTC, timedelta
 
-from fastapi import FastAPI, status, Depends, HTTPException, Query
+from fastapi import FastAPI, status, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.security import OAuth2PasswordRequestForm
-from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate, TaskStatus, TaskSort
+from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, Token, TaskCreate, TaskStatus, TaskSort, ResetPasswordRequest, ChangePasswordRequest, ForgotPasswordRequest
 
 from sqlalchemy import select, func, or_
+from sqlalchemy import delete as sql_delete
 from sqlalchemy.orm import Session, selectinload
+from sqlalchemy.ext.asyncio import AsyncSession
 from database import get_db
 import models
 
 
-from auth import get_password_hash, verify_password, create_access_token, CurrentUser
+from auth import get_password_hash, verify_password, create_access_token, CurrentUser, generate_reset_token, hash_reset_token
+from email_utils import send_password_reset_email
 
 from config import settings
 
@@ -26,7 +29,7 @@ async def health():
 
 
 @app.post("/tasks", response_model=TaskResponse, status_code=status.HTTP_201_CREATED)
-async def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+async def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
    new_task = models.Task(
        subject=task.subject,
        content=task.content,
@@ -46,7 +49,7 @@ async def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated
 @app.get("/tasks", response_model=list[TaskResponse])
 async def get_user_tasks(
     current_user: CurrentUser, 
-    db: Annotated[Session, Depends(get_db)], 
+    db: Annotated[AsyncSession, Depends(get_db)], 
     task_status: TaskStatus | None = None,
     skip: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=0, le=100)] = settings.task_per_page,
@@ -83,7 +86,7 @@ async def get_user_tasks(
 
 #TODO admin role should get all the task not a normal user
 @app.get("/admin/tasks", response_model=list[TaskResponse])
-async def get_tasks(db: Annotated[Session, Depends(get_db)]):
+async def get_tasks(db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.Task).options(selectinload(models.Task.author)))
     tasks = result.scalars().all()
 
@@ -91,7 +94,7 @@ async def get_tasks(db: Annotated[Session, Depends(get_db)]):
 
 # i think we dont need this anymore
 @app.get("/tasks/{task_id}", response_model=TaskResponse)
-async def get_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
+async def get_task(task_id: int, db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.Task).options(selectinload(models.Task.author)).where(models.Task.id == task_id))
     task = result.scalars().first()
 
@@ -105,7 +108,7 @@ async def get_task(task_id: int, db: Annotated[Session, Depends(get_db)]):
 
 
 @app.patch("/tasks/{task_id}", response_model=TaskResponse)
-async def update_task(update_data: TaskUpdate, task_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+async def update_task(update_data: TaskUpdate, task_id: int, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.Task).where(models.Task.id == task_id))
     task_update = result.scalars().first()
 
@@ -140,7 +143,7 @@ async def update_task(update_data: TaskUpdate, task_id: int, current_user: Curre
 
 
 @app.delete("/tasks/{task_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def delete_task(task_id: int, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+async def delete_task(task_id: int, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.Task).where(models.Task.id == task_id))
     task = result.scalars().first()
 
@@ -163,7 +166,7 @@ async def delete_task(task_id: int, current_user: CurrentUser, db: Annotated[Ses
 # Users
 
 @app.post("/users", response_model=UserPrivate, status_code=status.HTTP_201_CREATED)
-async def create_user(user: UserCreate, db: Annotated[Session, Depends(get_db)]):
+async def create_user(user: UserCreate, db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.User).where(func.lower(models.User.username) == user.username.lower()))
     existing_user = result.scalars().first()
 
@@ -197,7 +200,7 @@ async def create_user(user: UserCreate, db: Annotated[Session, Depends(get_db)])
 
 
 @app.post("/users/token", response_model=Token)
-async def login_for_access_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: Annotated[Session, Depends(get_db)]):
+async def login_for_access_token(form_data: Annotated[OAuth2PasswordRequestForm, Depends()], db: Annotated[AsyncSession, Depends(get_db)]):
     result = await db.execute(select(models.User).where(func.lower(models.User.email) == form_data.username.lower()))
     user = result.scalars().first()
 
@@ -221,7 +224,7 @@ async def get_current_user(current_user: CurrentUser):
 
 
 @app.patch("/users/{user_id}", response_model=UserPrivate)
-async def update_user(user_id:int, user_update: UserUpdate, current_user: CurrentUser, db: Annotated[Session, Depends(get_db)]):
+async def update_user(user_id:int, user_update: UserUpdate, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
     if user_id != current_user.id:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
@@ -267,6 +270,98 @@ async def update_user(user_id:int, user_update: UserUpdate, current_user: Curren
     await db.commit()
     await db.refresh(user)
     return user
+
+
+@app.post("/users/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+async def forgot_password(request_data: ForgotPasswordRequest, background_tasks: BackgroundTasks, db: Annotated[AsyncSession, Depends(get_db)]):
+    result = await db.execute(select(models.User).where(func.lower(models.User.email) == request_data.email.lower()))
+    user = result.scalars().first()
+
+    if user:
+        await db.execute(sql_delete(models.PasswordResetToken).where(models.PasswordResetToken.user_id == user.id))
+    
+    token = generate_reset_token()
+    token_hash = hash_reset_token(token)
+    expire_at = datetime.now(UTC) + timedelta(minutes=settings.reset_token_expire_minutes)
+
+    reset_token = models.PasswordResetToken(
+        user_id=user.id,
+        token_hash=token_hash,
+        expire_at=expire_at
+    )
+
+    db.add(reset_token)
+    await db.commit()
+
+    background_tasks.add_task(
+        send_password_reset_email,
+        to_email=user.email,
+        username=user.username,
+        token=token
+    )
+
+    return {"message": "If an account exists with this email, you will receive password reset instructions."}
+
+
+@app.post("/users/reset-password", status_code=status.HTTP_200_OK)
+async def reset_password(request_data: ResetPasswordRequest, db: Annotated[AsyncSession, Depends(get_db)]):
+    token_hash = hash_reset_token(request_data.token)
+
+    result = await db.execute(select(models.PasswordResetToken).where(models.PasswordResetToken.token_hash == token_hash))
+    reset_token = result.scalars().first()
+
+    if not reset_token:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expire reset token"
+        )
+
+    
+    if reset_token.expire_at < datetime.now(UTC):
+        await db.execute(sql_delete(reset_token))
+        await db.commit()
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expire reset token"
+        )
+
+    result = await db.execute(select(models.User).where(models.User.id == token_hash))
+    user = result.scalars().first()
+
+    if not user:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Invalid or expire reset token"
+        )
+    
+    user.password_hash = get_password_hash(request_data.new_password)
+
+    await db.execute(sql_delete(models.PasswordResetToken).where(models.PasswordResetToken.user_id == user.id))
+
+    await db.commit()
+
+    return {"message": "Password reset successfully. You can now log in with your new password."}
+
+
+
+@app.patch("/users/me/password", status_code=status.HTTP_200_OK)
+async def chage_password(password_data: ChangePasswordRequest, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+    if not verify_password(password_data.current_password, current_user.password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Current password is Incorrect"
+        )
+
+    current_user.password_hash = get_password_hash(password_data.new_password)
+
+    await db.execute(sql_delete(models.PasswordResetToken).where(models.PasswordResetToken.user_id == current_user.id))
+
+    await db.commit()
+
+    return {"message": "Password change successfully"}
+
+        
+
 
 
 @app.delete("/users/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
