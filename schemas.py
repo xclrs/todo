@@ -24,6 +24,7 @@ class TaskResponse(TaskCreate):
     id: int
     user_id: int
     author: UserPublic
+    watchers: list[UserPublic] = Field(default_factory=list) 
 
 
 class TaskUpdate(BaseModel):
@@ -55,9 +56,6 @@ class UserUpdate(BaseModel):
 class AddWatcherRequest(BaseModel):
     user_id: int
 
-
-class WatcherResponse(BaseModel):
-    watcher: list[UserPublic]
 
 
 class Token(BaseModel):

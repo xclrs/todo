@@ -4,7 +4,7 @@ from datetime import datetime, UTC, timedelta
 
 from fastapi import FastAPI, status, Depends, HTTPException, Query, BackgroundTasks
 from fastapi.security import OAuth2PasswordRequestForm
-from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, UserPublic, Token, TaskCreate, TaskStatus, TaskSort, ResetPasswordRequest, ChangePasswordRequest, ForgotPasswordRequest, AddWatcherRequest, WatcherResponse
+from schemas import TaskResponse, TaskUpdate, UserCreate, UserPrivate, UserUpdate, UserPublic, Token, TaskCreate, TaskStatus, TaskSort, ResetPasswordRequest, ChangePasswordRequest, ForgotPasswordRequest, AddWatcherRequest
 
 from sqlalchemy import select, func, or_
 from sqlalchemy import delete as sql_delete
@@ -41,7 +41,7 @@ async def create_task(task: TaskCreate, current_user: CurrentUser, db: Annotated
 
    db.add(new_task)
    await db.commit()
-   await db.refresh(new_task, attribute_names=["author"])
+   await db.refresh(new_task, attribute_names=["author", "watchers"])
 
    return new_task
 
@@ -57,7 +57,7 @@ async def add_watcher_to_task(task_id: int, request_data: AddWatcherRequest, cur
     if not task:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
-            detail="There is no user with this id"
+            detail="Task not found"
         )
 
 
@@ -66,7 +66,6 @@ async def add_watcher_to_task(task_id: int, request_data: AddWatcherRequest, cur
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Not authorized to add watcher to this task"
         )
-
 
     result = await db.execute(select(models.User).where(models.User.id == request_data.user_id))
     watcher = result.scalars().first()
@@ -84,7 +83,6 @@ async def add_watcher_to_task(task_id: int, request_data: AddWatcherRequest, cur
         )
 
 
-
     try:
         task.watchers.append(watcher)
         await db.commit()
@@ -97,6 +95,63 @@ async def add_watcher_to_task(task_id: int, request_data: AddWatcherRequest, cur
         )
     
     return watcher 
+
+
+
+@app.get("/tasks/{task_id}/watchers", response_model=list[UserPublic])
+async def get_watchers(task_id: int, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+    result = await db.execute(select(models.Task).options(selectinload(models.Task.watchers)).where(models.Task.id == task_id))
+    task = result.scalars().first()
+
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+
+
+    if task.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are Not autorized to watch the watchers"
+        )    
+
+
+    return task.watchers 
+    
+
+
+@app.delete("/tasks/{task_id}/watchers/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_watcher(task_id: int, user_id: int, current_user: CurrentUser, db: Annotated[AsyncSession, Depends(get_db)]):
+    result = await db.execute(select(models.Task).options(selectinload(models.Task.watchers)).where(models.Task.id == task_id))
+    task = result.scalars().first()
+
+    if not task:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Task not found"
+        )
+
+    if task.user_id != current_user.id:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="You are Not autorized to delete a watcher."
+        )    
+
+
+    result = await db.execute(select(models.User).where(models.User.id == user_id))
+    watcher = result.scalars().first()
+
+    if watcher not in task.watchers:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="NO watcher found with this id."
+        )
+        
+    task.watchers.remove(watcher)
+    await db.commit()
+
+    return{"message": "watcher successfully deleted."}
 
 
 
@@ -130,11 +185,15 @@ async def get_user_tasks(
 
     query = query.offset(skip).limit(limit)
     
-    result = await db.execute(query.options(selectinload(models.Task.author))) 
+    result = await db.execute(query.options(selectinload(models.Task.author), selectinload(models.Task.watchers))) 
     tasks = result.scalars().all()
 
     
     return tasks
+
+
+
+    
 
 
 
